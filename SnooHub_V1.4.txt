@@ -1,0 +1,1852 @@
+--========================================================
+-- SNOO HUB V1.4
+-- Spam TP V1: alterna 0.5 acima / altura certa (loop)
+-- Spam TP V2: 5 studs atrás e avança até o local
+-- Auto Steal • Gráfico de Batata • Preferências • JSON
+--========================================================
+
+local Players           = game:GetService("Players")
+local UserInputService  = game:GetService("UserInputService")
+local RunService        = game:GetService("RunService")
+local HttpService       = game:GetService("HttpService")
+local Lighting          = game:GetService("Lighting")
+
+local Player    = Players.LocalPlayer
+local PlayerGui = Player:WaitForChild("PlayerGui")
+
+local UI_FONT      = Enum.Font.GothamBlack
+local BACKGROUND_ID = "rbxassetid://92235193275042"
+local LOGO_ID       = "rbxassetid://109807470527334"
+
+--==================== ESTADOS ====================
+local Character, Humanoid, Root
+local WalkEnabled, JumpEnabled, NoclipEnabled = false, false, false
+local NoclipOriginals = {}
+local AntiRagdollEnabled, InfiniteJumpEnabled, InstantPromptEnabled = false, false, false
+local PotatoMode, UltraESPEnabled = false, false
+local AutoStealEnabled = false
+local BestBeam = nil
+local AutoStealConnection = nil
+local IsStealing = false
+local StealData = {}
+local StealDuration = 1.4
+local StealRadius = 60
+local StealBarGui, StealBarFill, StealPercentLabel, StealStateLabel
+
+local WalkValue, JumpValue, TravelValue, TPValue = 110, 100, 110, 20
+local OriginalWalkSpeed, OriginalJumpPower
+local SavedPosition, FloatingSavedPosition
+local Traveling, CancelTravel = false, false
+local StepTeleporting, CancelStepTeleport = false, false
+local SpamV1On, SpamV2On = false, false
+local SpamV1Conn, SpamV2Conn, SpamV2Busy
+
+local ConfigFileName = "SnooHub6_Config.json"
+local LoadedConfig = {}
+
+pcall(function()
+	if type(isfile) == "function" and type(readfile) == "function" and isfile(ConfigFileName) then
+		local ok, data = pcall(function()
+			return HttpService:JSONDecode(readfile(ConfigFileName))
+		end)
+		if ok and type(data) == "table" then LoadedConfig = data end
+	end
+end)
+
+local function ClampNum(key, default, min, max)
+	local v = tonumber(LoadedConfig[key])
+	return v and math.clamp(v, min, max) or default
+end
+
+WalkValue            = ClampNum("WalkValue", 110, 1, 500)
+JumpValue            = ClampNum("JumpValue", 100, 1, 500)
+TravelValue          = ClampNum("TravelValue", 110, 1, 1000)
+TPValue              = ClampNum("TPValue", 20, 1, 200)
+WalkEnabled          = LoadedConfig.WalkEnabled == true
+JumpEnabled          = LoadedConfig.JumpEnabled == true
+NoclipEnabled        = LoadedConfig.NoclipEnabled == true
+AntiRagdollEnabled   = LoadedConfig.AntiRagdollEnabled == true
+InfiniteJumpEnabled  = LoadedConfig.InfiniteJumpEnabled == true
+InstantPromptEnabled = LoadedConfig.InstantPromptEnabled == true
+PotatoMode           = LoadedConfig.PotatoMode == true
+UltraESPEnabled      = LoadedConfig.UltraESPEnabled == true
+AutoStealEnabled     = LoadedConfig.AutoStealEnabled == true
+SpamV1On             = LoadedConfig.SpamTPV1Enabled == true
+SpamV2On             = LoadedConfig.SpamTPV2Enabled == true
+StealDuration        = ClampNum("StealDuration", 1.4, 0.1, 10)
+StealRadius          = ClampNum("StealRadius", 60, 1, 500)
+
+--==================== LISTA DE PREFERÊNCIA ====================
+local DefaultPriorityList = {
+	"Spyder Elephant", "Strawberry Elephant", "Headless Horseman", "Meowl",
+	"John Pork", "Skibid Toilet", "Dragon Gingerine", "Hydra Dragon Canneloni",
+	"Dragon Aquanini", "Arcadragon", "Signore Carapace", "Antonio",
+	"La Supreme Combinasion", "Love Love Bear", "Elefanto Frigo", "Dug Dug Dug",
+	"Griffin", "La Casa Boo", "Ginger Gerat", "Ketupat bros",
+	"Fragola La La La", "La Food Combinasion", "Garama and Madundung",
+	"La grande Combinasion", "Cash or Card", "Pizza and Ranch", "Cerberus"
+}
+
+local PriorityList = {}
+if type(LoadedConfig.PriorityList) == "table" and #LoadedConfig.PriorityList > 0 then
+	for _, n in ipairs(LoadedConfig.PriorityList) do
+		if type(n) == "string" and n ~= "" then table.insert(PriorityList, n) end
+	end
+end
+if #PriorityList == 0 then
+	for _, n in ipairs(DefaultPriorityList) do table.insert(PriorityList, n) end
+end
+
+local function Normalize(s)
+	s = string.lower(tostring(s or "")):gsub("[%c%p]", " "):gsub("%s+", " ")
+	return s:match("^%s*(.-)%s*$") or ""
+end
+
+local function GetPriorityOf(name)
+	local n = Normalize(name)
+	for i, entry in ipairs(PriorityList) do
+		if Normalize(entry) == n then return i end
+	end
+	return nil
+end
+
+local function IsValidCFrame(cf)
+	if typeof(cf) ~= "CFrame" then return false end
+	local p = cf.Position
+	return p.X == p.X and p.Y == p.Y and p.Z == p.Z
+		and math.abs(p.X) < 100000 and math.abs(p.Y) < 100000 and math.abs(p.Z) < 100000
+end
+
+local function GetSafeSaved()
+	if IsValidCFrame(SavedPosition) then return SavedPosition end
+	SavedPosition = nil
+	return nil
+end
+
+local function SetupCharacter(char)
+	Character = char
+	Humanoid = char:WaitForChild("Humanoid", 8)
+	Root = char:WaitForChild("HumanoidRootPart", 8)
+	if Humanoid then
+		if WalkEnabled then Humanoid.WalkSpeed = WalkValue end
+		if JumpEnabled then
+			Humanoid.UseJumpPower = true
+			Humanoid.JumpPower = JumpValue
+		end
+	end
+end
+
+if Player.Character then SetupCharacter(Player.Character) end
+Player.CharacterAdded:Connect(SetupCharacter)
+
+-- Limpa GUI antiga
+for _, name in ipairs({"Snoo Hub", "SnooHub6", "SnooFloat", "SnooFloatingTP"}) do
+	local old = PlayerGui:FindFirstChild(name)
+	if old then old:Destroy() end
+end
+
+--==================== GUI PRINCIPAL ====================
+local Gui = Instance.new("ScreenGui")
+Gui.Name = "Snoo Hub"
+Gui.ResetOnSpawn = false
+Gui.IgnoreGuiInset = true
+Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+Gui.Parent = PlayerGui
+
+local Main = Instance.new("Frame")
+Main.Name = "Main"
+Main.Size = UDim2.fromOffset(560, 460)
+Main.Position = UDim2.new(0.5, -280, 0.5, -230)
+Main.BackgroundColor3 = Color3.fromRGB(12, 12, 16)
+Main.BorderSizePixel = 0
+Main.ClipsDescendants = true
+Main.Active = true
+Main.Parent = Gui
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 14)
+
+local MainStroke = Instance.new("UIStroke", Main)
+MainStroke.Color = Color3.fromRGB(160, 70, 255)
+MainStroke.Thickness = 2
+MainStroke.Transparency = 0.08
+
+local Background = Instance.new("ImageLabel", Main)
+Background.Size = UDim2.fromScale(1, 1)
+Background.BackgroundTransparency = 1
+Background.Image = BACKGROUND_ID
+Background.ImageTransparency = 0.94
+Background.ScaleType = Enum.ScaleType.Crop
+Background.ZIndex = 0
+Instance.new("UICorner", Background).CornerRadius = UDim.new(0, 14)
+
+-- HEADER
+local Header = Instance.new("Frame", Main)
+Header.Size = UDim2.new(1, 0, 0, 56)
+Header.BackgroundColor3 = Color3.fromRGB(16, 16, 22)
+Header.BorderSizePixel = 0
+Header.ZIndex = 5
+Header.Active = true
+
+local HeaderGrad = Instance.new("UIGradient", Header)
+HeaderGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(36, 20, 55)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(16, 16, 22))
+})
+HeaderGrad.Rotation = 12
+
+local Logo = Instance.new("ImageLabel", Header)
+Logo.Size = UDim2.fromOffset(30, 30)
+Logo.Position = UDim2.fromOffset(12, 13)
+Logo.BackgroundColor3 = Color3.fromRGB(22, 18, 30)
+Logo.BackgroundTransparency = 0.15
+Logo.BorderSizePixel = 0
+Logo.Image = LOGO_ID
+Logo.ScaleType = Enum.ScaleType.Fit
+Logo.ZIndex = 6
+Instance.new("UICorner", Logo).CornerRadius = UDim.new(0, 10)
+
+local Title = Instance.new("TextLabel", Header)
+Title.Size = UDim2.new(1, -120, 0, 24)
+Title.Position = UDim2.fromOffset(50, 8)
+Title.BackgroundTransparency = 1
+Title.Text = "Snoo Hub"
+Title.TextColor3 = Color3.fromRGB(250, 248, 255)
+Title.TextSize = 18
+Title.Font = UI_FONT
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.ZIndex = 6
+
+local Subtitle = Instance.new("TextLabel", Header)
+Subtitle.Size = UDim2.new(1, -120, 0, 16)
+Subtitle.Position = UDim2.fromOffset(50, 30)
+Subtitle.BackgroundTransparency = 1
+Subtitle.Text = "V1.4  •  EPIC BRAINROT"
+Subtitle.TextColor3 = Color3.fromRGB(190, 95, 255)
+Subtitle.TextSize = 10
+Subtitle.Font = Enum.Font.GothamBold
+Subtitle.TextXAlignment = Enum.TextXAlignment.Left
+Subtitle.ZIndex = 6
+
+local Minimize = Instance.new("TextButton", Header)
+Minimize.Size = UDim2.fromOffset(30, 26)
+Minimize.Position = UDim2.new(1, -42, 0, 15)
+Minimize.BackgroundColor3 = Color3.fromRGB(28, 26, 36)
+Minimize.BorderSizePixel = 0
+Minimize.Text = "—"
+Minimize.TextColor3 = Color3.fromRGB(255, 255, 255)
+Minimize.TextSize = 16
+Minimize.Font = UI_FONT
+Minimize.ZIndex = 7
+Instance.new("UICorner", Minimize).CornerRadius = UDim.new(0, 8)
+
+-- TAB BAR
+local TabBar = Instance.new("Frame", Main)
+TabBar.Size = UDim2.new(1, -20, 0, 34)
+TabBar.Position = UDim2.fromOffset(10, 62)
+TabBar.BackgroundTransparency = 1
+TabBar.ZIndex = 6
+
+local TabLayout = Instance.new("UIListLayout", TabBar)
+TabLayout.FillDirection = Enum.FillDirection.Horizontal
+TabLayout.Padding = UDim.new(0, 6)
+TabLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+
+-- CONTENT (ScrollingFrame principal)
+local Content = Instance.new("ScrollingFrame", Main)
+Content.Name = "Content"
+Content.Size = UDim2.new(1, -20, 1, -108)
+Content.Position = UDim2.fromOffset(10, 100)
+Content.BackgroundTransparency = 1
+Content.BorderSizePixel = 0
+Content.ScrollBarThickness = 5
+Content.ScrollBarImageColor3 = Color3.fromRGB(160, 70, 255)
+Content.CanvasSize = UDim2.new(0, 0, 0, 0)
+Content.ScrollingDirection = Enum.ScrollingDirection.Y
+Content.ElasticBehavior = Enum.ElasticBehavior.Always
+Content.ZIndex = 3
+
+local Pages = {}
+local CurrentPageName = "Movement"
+
+local function CreatePage(name)
+	local page = Instance.new("Frame")
+	page.Name = name .. "Page"
+	page.Size = UDim2.new(1, 0, 0, 0)
+	page.AutomaticSize = Enum.AutomaticSize.Y
+	page.BackgroundTransparency = 1
+	page.Visible = false
+	page.ZIndex = 4
+	page.Parent = Content
+
+	local layout = Instance.new("UIListLayout", page)
+	layout.Padding = UDim.new(0, 6)
+	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+
+	local pad = Instance.new("UIPadding", page)
+	pad.PaddingTop = UDim.new(0, 6)
+	pad.PaddingBottom = UDim.new(0, 50) -- espaço extra no final
+	pad.PaddingLeft = UDim.new(0, 2)
+	pad.PaddingRight = UDim.new(0, 2)
+
+	Pages[name] = {Frame = page, Layout = layout}
+	return page
+end
+
+local function UpdateCanvas()
+	local data = Pages[CurrentPageName]
+	if data and data.Frame.Visible then
+		local h = data.Layout.AbsoluteContentSize.Y + 60
+		Content.CanvasSize = UDim2.fromOffset(0, math.max(h, 10))
+	end
+end
+
+local function SelectPage(name)
+	for n, d in pairs(Pages) do
+		d.Frame.Visible = (n == name)
+	end
+	CurrentPageName = name
+	Content.CanvasPosition = Vector2.zero
+	task.defer(UpdateCanvas)
+end
+
+local function CreateTab(name, text)
+	local btn = Instance.new("TextButton")
+	btn.Name = name .. "Tab"
+	btn.Size = UDim2.fromOffset(72, 30)
+	btn.BackgroundColor3 = Color3.fromRGB(26, 26, 32)
+	btn.BorderSizePixel = 0
+	btn.Text = text
+	btn.TextColor3 = Color3.fromRGB(140, 140, 155)
+	btn.TextSize = 10
+	btn.Font = Enum.Font.GothamBold
+	btn.AutoButtonColor = false
+	btn.ZIndex = 7
+	btn.Parent = TabBar
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 9)
+
+	local stroke = Instance.new("UIStroke", btn)
+	stroke.Color = Color3.fromRGB(45, 45, 55)
+	stroke.Thickness = 1
+
+	btn.MouseButton1Click:Connect(function()
+		SelectPage(name)
+		for n, _ in pairs(Pages) do
+			local t = TabBar:FindFirstChild(n .. "Tab")
+			if t then
+				local active = (n == name)
+				t.BackgroundColor3 = active and Color3.fromRGB(90, 40, 145) or Color3.fromRGB(26, 26, 32)
+				t.TextColor3 = active and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(140, 140, 155)
+			end
+		end
+	end)
+	return btn
+end
+
+-- Páginas
+CreatePage("Movement")
+CreatePage("Jump")
+CreatePage("Utility")
+CreatePage("ESP")
+CreatePage("Pref")
+CreatePage("Config")
+CreatePage("Credits")
+
+CreateTab("Movement", "MOVE")
+CreateTab("Jump", "JUMP")
+CreateTab("Utility", "UTIL")
+CreateTab("ESP", "ESP")
+CreateTab("Pref", "PREF")
+CreateTab("Config", "CFG")
+CreateTab("Credits", "CRED")
+
+SelectPage("Movement")
+do
+	local t = TabBar:FindFirstChild("MovementTab")
+	if t then
+		t.BackgroundColor3 = Color3.fromRGB(90, 40, 145)
+		t.TextColor3 = Color3.fromRGB(255, 255, 255)
+	end
+end
+
+-- Helpers de UI
+local function Section(text)
+	local f = Instance.new("Frame")
+	f.Size = UDim2.new(1, -8, 0, 22)
+	f.BackgroundTransparency = 1
+	f.Parent = Pages[CurrentPageName].Frame
+
+	local l = Instance.new("TextLabel", f)
+	l.Size = UDim2.fromScale(1, 1)
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.TextColor3 = Color3.fromRGB(195, 100, 255)
+	l.TextSize = 12
+	l.Font = UI_FONT
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	return f
+end
+
+local function Label(text)
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, -10, 0, 15)
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.TextColor3 = Color3.fromRGB(160, 160, 175)
+	l.TextSize = 11
+	l.Font = Enum.Font.Gotham
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = Pages[CurrentPageName].Frame
+	return l
+end
+
+local function Desc(text)
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, -10, 0, 14)
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.TextColor3 = Color3.fromRGB(110, 110, 125)
+	l.TextSize = 10
+	l.Font = Enum.Font.Gotham
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = Pages[CurrentPageName].Frame
+	return l
+end
+
+local function MakeBox(default, placeholder)
+	local b = Instance.new("TextBox")
+	b.Size = UDim2.new(1, -10, 0, 32)
+	b.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+	b.BorderSizePixel = 0
+	b.Text = tostring(default)
+	b.PlaceholderText = placeholder
+	b.PlaceholderColor3 = Color3.fromRGB(90, 90, 105)
+	b.TextColor3 = Color3.fromRGB(245, 245, 255)
+	b.TextSize = 12
+	b.Font = Enum.Font.GothamBold
+	b.ClearTextOnFocus = false
+	b.Parent = Pages[CurrentPageName].Frame
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 9)
+	local st = Instance.new("UIStroke", b)
+	st.Color = Color3.fromRGB(45, 45, 58)
+	st.Thickness = 1
+	return b
+end
+
+local function MakeBtn(text)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, -10, 0, 34)
+	b.BackgroundColor3 = Color3.fromRGB(26, 26, 34)
+	b.BorderSizePixel = 0
+	b.Text = "  " .. text
+	b.TextColor3 = Color3.fromRGB(235, 235, 245)
+	b.TextSize = 12
+	b.Font = Enum.Font.GothamBold
+	b.AutoButtonColor = false
+	b.TextXAlignment = Enum.TextXAlignment.Left
+	b.Parent = Pages[CurrentPageName].Frame
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 9)
+	local st = Instance.new("UIStroke", b)
+	st.Color = Color3.fromRGB(45, 45, 58)
+	st.Thickness = 1
+	st.Transparency = 0.15
+
+	b.MouseEnter:Connect(function()
+		b.BackgroundColor3 = Color3.fromRGB(48, 30, 72)
+		st.Color = Color3.fromRGB(190, 95, 255)
+	end)
+	b.MouseLeave:Connect(function()
+		b.BackgroundColor3 = Color3.fromRGB(26, 26, 34)
+		st.Color = Color3.fromRGB(45, 45, 58)
+	end)
+	return b
+end
+
+for _, data in pairs(Pages) do
+	data.Layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+		if data.Frame.Visible then task.defer(UpdateCanvas) end
+	end)
+end
+
+--==================== SAVE CONFIG ====================
+local FloatingTP -- declarado cedo para o SaveConfig
+local SaveConfig
+
+SaveConfig = function()
+	if type(writefile) ~= "function" then return end
+	local data = {
+		WalkValue = WalkValue,
+		JumpValue = JumpValue,
+		TravelValue = TravelValue,
+		TPValue = TPValue,
+		WalkEnabled = WalkEnabled,
+		JumpEnabled = JumpEnabled,
+		NoclipEnabled = NoclipEnabled,
+		AntiRagdollEnabled = AntiRagdollEnabled,
+		InfiniteJumpEnabled = InfiniteJumpEnabled,
+		InstantPromptEnabled = InstantPromptEnabled,
+		PotatoMode = PotatoMode,
+		UltraESPEnabled = UltraESPEnabled,
+		AutoStealEnabled = AutoStealEnabled,
+		SpamTPV1Enabled = SpamV1On,
+		SpamTPV2Enabled = SpamV2On,
+		StealDuration = StealDuration,
+		StealRadius = StealRadius,
+		PriorityList = PriorityList,
+		SavedTP = FloatingSavedPosition and {FloatingSavedPosition:GetComponents()} or nil,
+		FloatingXOffset = FloatingTP and FloatingTP.Position.X.Offset or 18,
+		FloatingYOffset = FloatingTP and FloatingTP.Position.Y.Offset or 280,
+	}
+	pcall(function()
+		writefile(ConfigFileName, HttpService:JSONEncode(data))
+	end)
+end
+
+--==================== PÁGINA MOVE ====================
+SelectPage("Movement")
+Section("WALK SPEED")
+Desc("Altere a velocidade de caminhada do personagem")
+local WalkBox = MakeBox(WalkValue, "Digite a Walk Speed")
+local SpeedBtn = MakeBtn("WALK SPEED  •  " .. (WalkEnabled and "ON" or "OFF"))
+
+Section("TRAJETO / TELEPORT")
+Desc("Salve um local e vá até ele flutuando ou por passos")
+local TravelBox = MakeBox(TravelValue, "Velocidade do trajeto")
+local SavePosBtn = MakeBtn("SALVAR LOCALIZAÇÃO")
+local TravelBtn = MakeBtn("IR FLUTUANDO ATÉ O LOCAL")
+local TPBox = MakeBox(TPValue, "TP Speed (studs por segundo)")
+local StepTPBtn = MakeBtn("TP POR PASSOS")
+
+Section("SPAM TP")
+Desc("Teleporta repetidamente para o local salvo")
+local SpamV1Btn = MakeBtn("SPAM TP V1  •  " .. (SpamV1On and "ON" or "OFF"))
+local SpamV2Btn = MakeBtn("SPAM TP V2  •  " .. (SpamV2On and "ON" or "OFF"))
+
+--==================== PÁGINA JUMP ====================
+SelectPage("Jump")
+Section("JUMP POWER")
+Desc("Altere a força do pulo")
+local JumpBox = MakeBox(JumpValue, "Digite o Jump Power")
+local JumpBtn = MakeBtn("JUMP POWER  •  " .. (JumpEnabled and "ON" or "OFF"))
+
+Section("INFINITE JUMP")
+Desc("Pule infinitamente no ar")
+local InfJumpBtn = MakeBtn("INFINITE JUMP  •  " .. (InfiniteJumpEnabled and "ON" or "OFF"))
+
+--==================== PÁGINA UTIL ====================
+SelectPage("Utility")
+Section("MOVIMENTO")
+local NoclipBtn = MakeBtn("NOCLIP  •  " .. (NoclipEnabled and "ON" or "OFF"))
+local AntiRagBtn = MakeBtn("ANTI-RAGDOLL  •  " .. (AntiRagdollEnabled and "ON" or "OFF"))
+
+Section("PROXIMITY PROMPT")
+local PromptBtn = MakeBtn("INSTANT PROMPT  •  " .. (InstantPromptEnabled and "ON" or "OFF"))
+local AutoStealBtn = MakeBtn("AUTO STEAL  •  OFF")
+
+Section("GRÁFICOS")
+Desc("Gráfico de Batata = qualidade mínima (remove smooth/sombras/partículas)")
+local PotatoBtn = MakeBtn("GRÁFICO DE BATATA  •  " .. (PotatoMode and "ON" or "OFF"))
+
+--==================== PÁGINA ESP ====================
+SelectPage("ESP")
+Section("ESP ULTRA")
+Desc("Linha até o melhor + nome em todos os Brainrots da lista")
+local ESPBtn = MakeBtn("ESP ULTRA  •  " .. (UltraESPEnabled and "ON" or "OFF"))
+
+--==================== PÁGINA PREF ====================
+SelectPage("Pref")
+Section("LISTA DE PREFERÊNCIA")
+Desc("Use ↑ ↓ para reordenar • X para remover • digite o nome para adicionar")
+local PrefStatus = Label("Itens na lista: " .. #PriorityList)
+local AddBox = MakeBox("", "Nome exato do Brainrot")
+local AddBtn = MakeBtn("ADICIONAR NA LISTA")
+local ResetPrefBtn = MakeBtn("RESTAURAR LISTA PADRÃO")
+
+local PrefContainer = Instance.new("Frame")
+PrefContainer.Size = UDim2.new(1, -10, 0, 210)
+PrefContainer.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
+PrefContainer.BorderSizePixel = 0
+PrefContainer.ClipsDescendants = true
+PrefContainer.Parent = Pages.Pref.Frame
+Instance.new("UICorner", PrefContainer).CornerRadius = UDim.new(0, 10)
+
+local PrefScroll = Instance.new("ScrollingFrame", PrefContainer)
+PrefScroll.Size = UDim2.fromScale(1, 1)
+PrefScroll.BackgroundTransparency = 1
+PrefScroll.BorderSizePixel = 0
+PrefScroll.ScrollBarThickness = 4
+PrefScroll.ScrollBarImageColor3 = Color3.fromRGB(160, 70, 255)
+PrefScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+PrefScroll.ElasticBehavior = Enum.ElasticBehavior.Always
+
+local PrefLayout = Instance.new("UIListLayout", PrefScroll)
+PrefLayout.Padding = UDim.new(0, 4)
+PrefLayout.SortOrder = Enum.SortOrder.LayoutOrder
+local PrefPad = Instance.new("UIPadding", PrefScroll)
+PrefPad.PaddingTop = UDim.new(0, 4)
+PrefPad.PaddingBottom = UDim.new(0, 20)
+PrefPad.PaddingLeft = UDim.new(0, 4)
+PrefPad.PaddingRight = UDim.new(0, 4)
+
+local function RefreshPrefUI()
+	for _, c in ipairs(PrefScroll:GetChildren()) do
+		if c:IsA("Frame") then c:Destroy() end
+	end
+	for i, name in ipairs(PriorityList) do
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -4, 0, 28)
+		row.BackgroundColor3 = Color3.fromRGB(28, 28, 36)
+		row.BorderSizePixel = 0
+		row.LayoutOrder = i
+		row.Parent = PrefScroll
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 7)
+
+		local num = Instance.new("TextLabel", row)
+		num.Size = UDim2.fromOffset(28, 28)
+		num.BackgroundTransparency = 1
+		num.Text = tostring(i)
+		num.TextColor3 = Color3.fromRGB(190, 95, 255)
+		num.TextSize = 12
+		num.Font = Enum.Font.GothamBold
+		num.TextXAlignment = Enum.TextXAlignment.Center
+
+		local nl = Instance.new("TextLabel", row)
+		nl.Size = UDim2.new(1, -130, 1, 0)
+		nl.Position = UDim2.fromOffset(30, 0)
+		nl.BackgroundTransparency = 1
+		nl.Text = name
+		nl.TextColor3 = Color3.fromRGB(240, 240, 250)
+		nl.TextSize = 12
+		nl.Font = Enum.Font.Gotham
+		nl.TextXAlignment = Enum.TextXAlignment.Left
+		nl.TextTruncate = Enum.TextTruncate.AtEnd
+
+		local function small(txt, xoff, color)
+			local b = Instance.new("TextButton", row)
+			b.Size = UDim2.fromOffset(26, 22)
+			b.Position = UDim2.new(1, xoff, 0.5, -11)
+			b.BackgroundColor3 = color or Color3.fromRGB(42, 42, 55)
+			b.BorderSizePixel = 0
+			b.Text = txt
+			b.TextColor3 = Color3.fromRGB(255, 255, 255)
+			b.TextSize = 13
+			b.Font = Enum.Font.GothamBold
+			Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+			return b
+		end
+
+		local up = small("↑", -94)
+		local down = small("↓", -64)
+		local rem = small("X", -34, Color3.fromRGB(90, 35, 45))
+
+		up.MouseButton1Click:Connect(function()
+			if i > 1 then
+				PriorityList[i], PriorityList[i - 1] = PriorityList[i - 1], PriorityList[i]
+				RefreshPrefUI()
+				SaveConfig()
+			end
+		end)
+		down.MouseButton1Click:Connect(function()
+			if i < #PriorityList then
+				PriorityList[i], PriorityList[i + 1] = PriorityList[i + 1], PriorityList[i]
+				RefreshPrefUI()
+				SaveConfig()
+			end
+		end)
+		rem.MouseButton1Click:Connect(function()
+			table.remove(PriorityList, i)
+			RefreshPrefUI()
+			SaveConfig()
+		end)
+	end
+	PrefScroll.CanvasSize = UDim2.fromOffset(0, PrefLayout.AbsoluteContentSize.Y + 25)
+	PrefStatus.Text = "Itens na lista: " .. #PriorityList
+end
+
+AddBtn.MouseButton1Click:Connect(function()
+	local raw = (AddBox.Text or ""):match("^%s*(.-)%s*$")
+	if not raw or raw == "" then
+		PrefStatus.Text = "Digite um nome válido"
+		return
+	end
+	local n = Normalize(raw)
+	for _, e in ipairs(PriorityList) do
+		if Normalize(e) == n then
+			PrefStatus.Text = "Já existe na lista"
+			return
+		end
+	end
+	table.insert(PriorityList, raw)
+	AddBox.Text = ""
+	RefreshPrefUI()
+	SaveConfig()
+end)
+
+ResetPrefBtn.MouseButton1Click:Connect(function()
+	table.clear(PriorityList)
+	for _, n in ipairs(DefaultPriorityList) do table.insert(PriorityList, n) end
+	RefreshPrefUI()
+	SaveConfig()
+end)
+
+RefreshPrefUI()
+
+--==================== PÁGINA CONFIG ====================
+SelectPage("Config")
+Section("INFORMAÇÕES")
+Desc("Todas as configurações são salvas automaticamente no arquivo:")
+Label("SnooHub6_Config.json")
+Desc("Inclui: velocidades, toggles, lista de preferência, posição salva e painel.")
+
+--==================== PÁGINA CREDITS ====================
+SelectPage("Credits")
+Section("SNOO HUB")
+Label("OWNER  •  CREATOR  •  SNOO")
+Label("DISCORD  •  discord.gg/v2dwtQAqan")
+local DiscBtn = MakeBtn("COPIAR LINK DO DISCORD")
+DiscBtn.MouseButton1Click:Connect(function()
+	if type(setclipboard) == "function" then
+		setclipboard("https://discord.gg/v2dwtQAqan")
+		DiscBtn.Text = "  COPIADO!"
+		task.delay(1.4, function()
+			if DiscBtn.Parent then DiscBtn.Text = "  COPIAR LINK DO DISCORD" end
+		end)
+	end
+end)
+
+--==================== LÓGICA ====================
+
+-- Walk
+SpeedBtn.MouseButton1Click:Connect(function()
+	if not Humanoid then return end
+	if not WalkEnabled then
+		OriginalWalkSpeed = Humanoid.WalkSpeed
+		local n = tonumber(WalkBox.Text)
+		if n then WalkValue = math.clamp(n, 1, 500) end
+		Humanoid.WalkSpeed = WalkValue
+		WalkEnabled = true
+		SpeedBtn.Text = "  WALK SPEED  •  ON"
+	else
+		if OriginalWalkSpeed then Humanoid.WalkSpeed = OriginalWalkSpeed end
+		WalkEnabled = false
+		SpeedBtn.Text = "  WALK SPEED  •  OFF"
+	end
+	SaveConfig()
+end)
+
+-- Jump
+JumpBtn.MouseButton1Click:Connect(function()
+	if not Humanoid then return end
+	if not JumpEnabled then
+		OriginalJumpPower = Humanoid.JumpPower
+		local n = tonumber(JumpBox.Text)
+		if n then JumpValue = math.clamp(n, 1, 500) end
+		Humanoid.UseJumpPower = true
+		Humanoid.JumpPower = JumpValue
+		JumpEnabled = true
+		JumpBtn.Text = "  JUMP POWER  •  ON"
+	else
+		if OriginalJumpPower then Humanoid.JumpPower = OriginalJumpPower end
+		JumpEnabled = false
+		JumpBtn.Text = "  JUMP POWER  •  OFF"
+	end
+	SaveConfig()
+end)
+
+-- Save Position
+SavePosBtn.MouseButton1Click:Connect(function()
+	if not Root then return end
+	SavedPosition = Root.CFrame
+	FloatingSavedPosition = Root.CFrame
+	SavePosBtn.Text = "  LOCALIZAÇÃO SALVA!"
+	SaveConfig()
+	task.delay(1.3, function()
+		if SavePosBtn.Parent then SavePosBtn.Text = "  SALVAR LOCALIZAÇÃO" end
+	end)
+end)
+
+-- Travel
+local function StartTravel()
+	if Traveling then return end
+	local target = GetSafeSaved()
+	if not target or not Root or not Humanoid then
+		TravelBtn.Text = "  SALVE UMA LOCALIZAÇÃO"
+		task.delay(1.3, function()
+			if TravelBtn.Parent then TravelBtn.Text = "  IR FLUTUANDO ATÉ O LOCAL" end
+		end)
+		return
+	end
+	local n = tonumber(TravelBox.Text)
+	if n then TravelValue = math.clamp(n, 1, 1000) end
+	Traveling = true
+	CancelTravel = false
+	TravelBtn.Text = "  CANCELAR TRAJETO"
+
+	local dest = target.Position
+	local height = math.max(Root.Position.Y, dest.Y) + 28
+	local oldAR, oldPS = Humanoid.AutoRotate, Humanoid.PlatformStand
+	Humanoid.AutoRotate = false
+	Humanoid.PlatformStand = true
+
+	local function moveTo(pos)
+		if not Traveling or CancelTravel or not Root or not Root.Parent then return true end
+		local diff = pos - Root.Position
+		local dist = diff.Magnitude
+		if dist <= 1.2 then
+			Root.CFrame = CFrame.new(pos)
+			Root.AssemblyLinearVelocity = Vector3.zero
+			return true
+		end
+		local dt = RunService.Heartbeat:Wait()
+		local step = math.min(dist, TravelValue * dt)
+		Root.CFrame = CFrame.new(Root.Position + diff.Unit * step)
+		Root.AssemblyLinearVelocity = Vector3.zero
+		return false
+	end
+
+	while Traveling and not CancelTravel do
+		if moveTo(Vector3.new(Root.Position.X, height, Root.Position.Z)) then break end
+	end
+	while Traveling and not CancelTravel do
+		if moveTo(Vector3.new(dest.X, height, dest.Z)) then break end
+	end
+	while Traveling and not CancelTravel do
+		if moveTo(dest) then break end
+	end
+
+	if Traveling and not CancelTravel and Root then
+		Root.CFrame = target
+		Root.AssemblyLinearVelocity = Vector3.zero
+	end
+	if Humanoid and Humanoid.Parent then
+		Humanoid.AutoRotate = oldAR
+		Humanoid.PlatformStand = oldPS
+	end
+	Traveling = false
+	CancelTravel = false
+	TravelBtn.Text = "  IR FLUTUANDO ATÉ O LOCAL"
+end
+
+TravelBtn.MouseButton1Click:Connect(function()
+	if Traveling then CancelTravel = true else task.spawn(StartTravel) end
+end)
+
+-- Step TP
+local function StartStepTP()
+	if StepTeleporting then return end
+	local target = GetSafeSaved()
+	if not target or not Root then
+		StepTPBtn.Text = "  SALVE UMA LOCALIZAÇÃO"
+		task.delay(1.3, function()
+			if StepTPBtn.Parent then StepTPBtn.Text = "  TP POR PASSOS" end
+		end)
+		return
+	end
+	local n = tonumber(TPBox.Text)
+	if n then TPValue = math.clamp(n, 1, 1000) end
+	StepTeleporting = true
+	CancelStepTeleport = false
+	StepTPBtn.Text = "  CANCELAR TP"
+
+	local dest = target.Position
+	while StepTeleporting and not CancelStepTeleport and Root and Root.Parent do
+		local diff = dest - Root.Position
+		local dist = diff.Magnitude
+		if dist <= 1.2 then break end
+		local dt = RunService.Heartbeat:Wait()
+		local step = math.min(dist, TPValue * dt)
+		Root.CFrame = CFrame.new(Root.Position + diff.Unit * step)
+		Root.AssemblyLinearVelocity = Vector3.zero
+	end
+	if StepTeleporting and not CancelStepTeleport and Root then
+		Root.CFrame = target
+		Root.AssemblyLinearVelocity = Vector3.zero
+	end
+	StepTeleporting = false
+	CancelStepTeleport = false
+	StepTPBtn.Text = "  TP POR PASSOS"
+end
+
+StepTPBtn.MouseButton1Click:Connect(function()
+	if StepTeleporting then CancelStepTeleport = true else task.spawn(StartStepTP) end
+end)
+
+--==================== SPAM TP V1 / V2 ====================
+local function GetSpamTarget()
+	return FloatingSavedPosition or GetSafeSaved()
+end
+
+local function StopSpamV1()
+	SpamV1On = false
+	if SpamV1Conn then
+		SpamV1Conn:Disconnect()
+		SpamV1Conn = nil
+	end
+	SpamV1Btn.Text = "  SPAM TP V1  •  OFF"
+	if SpamV1Small then SpamV1Small.Text = "SPAM V1 • OFF" end
+end
+
+local function StartSpamV1()
+	if SpamV1Conn then return end
+	local last = 0
+	local phaseUp = true -- alterna: acima 0.5 / altura certa
+	SpamV1Conn = RunService.Heartbeat:Connect(function()
+		if not SpamV1On or not Root or not Root.Parent then return end
+		local now = os.clock()
+		if now - last < 0.05 then return end
+		last = now
+		local t = GetSpamTarget()
+		if not IsValidCFrame(t) then return end
+
+		if phaseUp then
+			-- 0.5 studs ACIMA do local salvo
+			Root.CFrame = t + Vector3.new(0, 0.5, 0)
+		else
+			-- altura certa (CFrame salvo)
+			Root.CFrame = t
+		end
+		Root.AssemblyLinearVelocity = Vector3.zero
+		Root.AssemblyAngularVelocity = Vector3.zero
+		phaseUp = not phaseUp -- troca para o próximo ciclo
+	end)
+end
+
+local function SetSpamV1(on)
+	if on then
+		if not IsValidCFrame(GetSpamTarget()) then
+			SpamV1Btn.Text = "  SEM LOCAL SALVO"
+			task.delay(1.2, function()
+				if SpamV1Btn.Parent then SpamV1Btn.Text = "  SPAM TP V1  •  OFF" end
+			end)
+			return
+		end
+		if SpamV2On then SetSpamV2(false) end
+		SpamV1On = true
+		StartSpamV1()
+		SpamV1Btn.Text = "  SPAM TP V1  •  ON"
+		if SpamV1Small then SpamV1Small.Text = "SPAM V1 • ON" end
+	else
+		StopSpamV1()
+	end
+	SaveConfig()
+end
+
+local function StopSpamV2()
+	SpamV2On = false
+	SpamV2Busy = false
+	if SpamV2Conn then
+		SpamV2Conn:Disconnect()
+		SpamV2Conn = nil
+	end
+	SpamV2Btn.Text = "  SPAM TP V2  •  OFF"
+	if SpamV2Small then SpamV2Small.Text = "SPAM V2 • OFF" end
+end
+
+local function StartSpamV2()
+	if SpamV2Conn then return end
+	SpamV2Conn = RunService.Heartbeat:Connect(function()
+		if not SpamV2On or SpamV2Busy or not Root or not Root.Parent then return end
+		local t = GetSpamTarget()
+		if not IsValidCFrame(t) then return end
+		SpamV2Busy = true
+		task.spawn(function()
+			pcall(function()
+				-- 1) Teleporta 5 studs ATRÁS da localização salva (olhando para ela)
+				local behindPos = t.Position - (t.LookVector * 5)
+				Root.CFrame = CFrame.lookAt(behindPos, t.Position)
+				Root.AssemblyLinearVelocity = Vector3.zero
+				Root.AssemblyAngularVelocity = Vector3.zero
+				RunService.Heartbeat:Wait()
+
+				-- 2) Avança até a localização salva
+				if not SpamV2On or not Root or not Root.Parent then return end
+				local startPos = Root.Position
+				local targetPos = t.Position
+				local t0 = os.clock()
+				local dur = 0.10
+				while SpamV2On and Root and Root.Parent do
+					local a = math.clamp((os.clock() - t0) / dur, 0, 1)
+					local pos = startPos:Lerp(targetPos, a)
+					Root.CFrame = CFrame.lookAt(pos, targetPos + t.LookVector)
+					Root.AssemblyLinearVelocity = Vector3.zero
+					Root.AssemblyAngularVelocity = Vector3.zero
+					if a >= 1 then break end
+					RunService.Heartbeat:Wait()
+				end
+
+				-- 3) Encaixa exatamente no CFrame salvo
+				if SpamV2On and Root and Root.Parent then
+					Root.CFrame = t
+					Root.AssemblyLinearVelocity = Vector3.zero
+					Root.AssemblyAngularVelocity = Vector3.zero
+				end
+			end)
+			SpamV2Busy = false
+		end)
+	end)
+end
+
+local function SetSpamV2(on)
+	if on then
+		if not IsValidCFrame(GetSpamTarget()) then
+			SpamV2Btn.Text = "  SEM LOCAL SALVO"
+			task.delay(1.2, function()
+				if SpamV2Btn.Parent then SpamV2Btn.Text = "  SPAM TP V2  •  OFF" end
+			end)
+			return
+		end
+		if SpamV1On then SetSpamV1(false) end
+		SpamV2On = true
+		StartSpamV2()
+		SpamV2Btn.Text = "  SPAM TP V2  •  ON"
+		if SpamV2Small then SpamV2Small.Text = "SPAM V2 • ON" end
+	else
+		StopSpamV2()
+	end
+	SaveConfig()
+end
+
+SpamV1Btn.MouseButton1Click:Connect(function() SetSpamV1(not SpamV1On) end)
+SpamV2Btn.MouseButton1Click:Connect(function() SetSpamV2(not SpamV2On) end)
+
+--==================== GRÁFICO DE BATATA (AGRESSIVO) ====================
+local FPSOriginals = {}
+local LightingBackup = {}
+local QualityBackup = nil
+
+local function ApplyPotato()
+	PotatoMode = true
+	pcall(function()
+		LightingBackup = {
+			GlobalShadows = Lighting.GlobalShadows,
+			Brightness = Lighting.Brightness,
+			FogEnd = Lighting.FogEnd,
+			FogStart = Lighting.FogStart,
+			EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+			EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
+			Technology = Lighting.Technology,
+		}
+		Lighting.GlobalShadows = false
+		Lighting.Brightness = 2
+		Lighting.FogEnd = 400
+		Lighting.FogStart = 0
+		Lighting.EnvironmentDiffuseScale = 0
+		Lighting.EnvironmentSpecularScale = 0
+		pcall(function()
+			Lighting.Technology = Enum.Technology.Compatibility -- remove Future/ShadowMap smooth
+		end)
+	end)
+	pcall(function()
+		local gs = UserSettings():GetService("UserGameSettings")
+		QualityBackup = gs.SavedQualityLevel
+		gs.SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1
+	end)
+	-- Desliga quase tudo visual
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Fire")
+			or obj:IsA("Smoke") or obj:IsA("Sparkles") or obj:IsA("Explosion")
+			or (obj:IsA("Beam") and obj ~= BestBeam) then
+			FPSOriginals[obj] = FPSOriginals[obj] or {Enabled = obj.Enabled}
+			obj.Enabled = false
+		elseif obj:IsA("BasePart") then
+			FPSOriginals[obj] = FPSOriginals[obj] or {
+				CastShadow = obj.CastShadow,
+				Material = obj.Material,
+			}
+			obj.CastShadow = false
+			-- Força material simples (remove smooth/reflectance visual pesado)
+			if obj.Material == Enum.Material.SmoothPlastic
+				or obj.Material == Enum.Material.ForceField
+				or obj.Material == Enum.Material.Glass
+				or obj.Material == Enum.Material.Neon then
+				-- deixa, mas sem sombra
+			else
+				pcall(function() obj.Material = Enum.Material.Plastic end)
+			end
+		elseif obj:IsA("PostEffect") or obj:IsA("BloomEffect")
+			or obj:IsA("BlurEffect") or obj:IsA("ColorCorrectionEffect")
+			or obj:IsA("SunRaysEffect") or obj:IsA("DepthOfFieldEffect") then
+			FPSOriginals[obj] = FPSOriginals[obj] or {Enabled = obj.Enabled}
+			obj.Enabled = false
+		elseif obj:IsA("Texture") or obj:IsA("Decal") then
+			-- não remove, só garante sombra off no parent
+		end
+	end
+	-- Lighting effects
+	for _, obj in ipairs(Lighting:GetChildren()) do
+		if obj:IsA("PostEffect") or obj:IsA("BloomEffect") or obj:IsA("BlurEffect")
+			or obj:IsA("ColorCorrectionEffect") or obj:IsA("SunRaysEffect")
+			or obj:IsA("DepthOfFieldEffect") or obj:IsA("Atmosphere") then
+			FPSOriginals[obj] = FPSOriginals[obj] or {Enabled = obj.Enabled}
+			pcall(function() obj.Enabled = false end)
+		end
+	end
+	PotatoBtn.Text = "  GRÁFICO DE BATATA  •  ON"
+end
+
+local function RemovePotato()
+	PotatoMode = false
+	for obj, orig in pairs(FPSOriginals) do
+		if obj and obj.Parent then
+			pcall(function()
+				if orig.Enabled ~= nil then obj.Enabled = orig.Enabled end
+				if orig.CastShadow ~= nil then obj.CastShadow = orig.CastShadow end
+				if orig.Material ~= nil then obj.Material = orig.Material end
+			end)
+		end
+	end
+	table.clear(FPSOriginals)
+	pcall(function()
+		if LightingBackup.GlobalShadows ~= nil then
+			Lighting.GlobalShadows = LightingBackup.GlobalShadows
+			Lighting.Brightness = LightingBackup.Brightness
+			Lighting.FogEnd = LightingBackup.FogEnd
+			Lighting.FogStart = LightingBackup.FogStart or 0
+			Lighting.EnvironmentDiffuseScale = LightingBackup.EnvironmentDiffuseScale
+			Lighting.EnvironmentSpecularScale = LightingBackup.EnvironmentSpecularScale
+			if LightingBackup.Technology then
+				pcall(function() Lighting.Technology = LightingBackup.Technology end)
+			end
+		end
+	end)
+	pcall(function()
+		if QualityBackup then
+			local gs = UserSettings():GetService("UserGameSettings")
+			gs.SavedQualityLevel = QualityBackup
+		end
+	end)
+	PotatoBtn.Text = "  GRÁFICO DE BATATA  •  OFF"
+end
+
+PotatoBtn.MouseButton1Click:Connect(function()
+	if PotatoMode then RemovePotato() else ApplyPotato() end
+	SaveConfig()
+end)
+
+-- Novos objetos no workspace também ficam em batata
+workspace.DescendantAdded:Connect(function(obj)
+	if not PotatoMode then return end
+	task.defer(function()
+		if not obj.Parent then return end
+		if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Fire")
+			or obj:IsA("Smoke") or obj:IsA("Sparkles")
+			or (obj:IsA("Beam") and obj ~= BestBeam) then
+			FPSOriginals[obj] = FPSOriginals[obj] or {Enabled = obj.Enabled}
+			obj.Enabled = false
+		elseif obj:IsA("BasePart") then
+			FPSOriginals[obj] = FPSOriginals[obj] or {CastShadow = obj.CastShadow, Material = obj.Material}
+			obj.CastShadow = false
+		elseif obj:IsA("PostEffect") then
+			FPSOriginals[obj] = FPSOriginals[obj] or {Enabled = obj.Enabled}
+			obj.Enabled = false
+		end
+	end)
+end)
+
+-- Noclip / AntiRagdoll / Prompt / InfJump
+NoclipBtn.MouseButton1Click:Connect(function()
+	NoclipEnabled = not NoclipEnabled
+	NoclipBtn.Text = "  NOCLIP  •  " .. (NoclipEnabled and "ON" or "OFF")
+	SaveConfig()
+end)
+
+AntiRagBtn.MouseButton1Click:Connect(function()
+	AntiRagdollEnabled = not AntiRagdollEnabled
+	AntiRagBtn.Text = "  ANTI-RAGDOLL  •  " .. (AntiRagdollEnabled and "ON" or "OFF")
+	SaveConfig()
+end)
+
+local function ConfigPrompt(p)
+	if not p:IsA("ProximityPrompt") then return end
+	if InstantPromptEnabled then
+		if p:GetAttribute("SnooHold") == nil then
+			p:SetAttribute("SnooHold", p.HoldDuration)
+		end
+		p.HoldDuration = 0
+		p.RequiresLineOfSight = false
+	else
+		local o = p:GetAttribute("SnooHold")
+		if typeof(o) == "number" then p.HoldDuration = o end
+	end
+end
+
+PromptBtn.MouseButton1Click:Connect(function()
+	InstantPromptEnabled = not InstantPromptEnabled
+	for _, o in ipairs(workspace:GetDescendants()) do
+		if o:IsA("ProximityPrompt") then ConfigPrompt(o) end
+	end
+	PromptBtn.Text = "  INSTANT PROMPT  •  " .. (InstantPromptEnabled and "ON" or "OFF")
+	SaveConfig()
+end)
+
+--==================== AUTO STEAL ====================
+local function CreateStealBar()
+	if StealBarGui then return end
+	StealBarGui = Instance.new("ScreenGui")
+	StealBarGui.Name = "SnooStealBar"
+	StealBarGui.ResetOnSpawn = false
+	StealBarGui.IgnoreGuiInset = true
+	StealBarGui.DisplayOrder = 40
+	StealBarGui.Parent = PlayerGui
+
+	local frame = Instance.new("Frame", StealBarGui)
+	frame.Size = UDim2.fromOffset(250, 52)
+	frame.Position = UDim2.new(0.5, -125, 0.86, 0)
+	frame.BackgroundColor3 = Color3.fromRGB(14, 14, 18)
+	frame.BackgroundTransparency = 0.05
+	frame.BorderSizePixel = 0
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 11)
+	local st = Instance.new("UIStroke", frame)
+	st.Color = Color3.fromRGB(160, 70, 255)
+	st.Thickness = 1.5
+
+	local title = Instance.new("TextLabel", frame)
+	title.Size = UDim2.new(1, -24, 0, 18)
+	title.Position = UDim2.fromOffset(12, 6)
+	title.BackgroundTransparency = 1
+	title.Text = "AUTO STEAL"
+	title.TextColor3 = Color3.fromRGB(255, 255, 255)
+	title.TextSize = 12
+	title.Font = Enum.Font.GothamBold
+	title.TextXAlignment = Enum.TextXAlignment.Left
+
+	StealStateLabel = Instance.new("TextLabel", frame)
+	StealStateLabel.Size = UDim2.new(0.55, 0, 0, 14)
+	StealStateLabel.Position = UDim2.fromOffset(12, 26)
+	StealStateLabel.BackgroundTransparency = 1
+	StealStateLabel.Text = "SEARCHING"
+	StealStateLabel.TextColor3 = Color3.fromRGB(160, 160, 170)
+	StealStateLabel.TextSize = 10
+	StealStateLabel.Font = Enum.Font.GothamBold
+	StealStateLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+	StealPercentLabel = Instance.new("TextLabel", frame)
+	StealPercentLabel.Size = UDim2.new(0, 50, 0, 14)
+	StealPercentLabel.Position = UDim2.new(1, -60, 0, 26)
+	StealPercentLabel.BackgroundTransparency = 1
+	StealPercentLabel.Text = "0%"
+	StealPercentLabel.TextColor3 = Color3.fromRGB(190, 95, 255)
+	StealPercentLabel.TextSize = 11
+	StealPercentLabel.Font = Enum.Font.GothamBlack
+	StealPercentLabel.TextXAlignment = Enum.TextXAlignment.Right
+
+	local track = Instance.new("Frame", frame)
+	track.Size = UDim2.new(1, -24, 0, 5)
+	track.Position = UDim2.fromOffset(12, 42)
+	track.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+	track.BorderSizePixel = 0
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+	StealBarFill = Instance.new("Frame", track)
+	StealBarFill.Size = UDim2.new(0, 0, 1, 0)
+	StealBarFill.BackgroundColor3 = Color3.fromRGB(160, 70, 255)
+	StealBarFill.BorderSizePixel = 0
+	Instance.new("UICorner", StealBarFill).CornerRadius = UDim.new(1, 0)
+end
+
+local function RemoveStealBar()
+	if StealBarGui then StealBarGui:Destroy() end
+	StealBarGui, StealBarFill, StealPercentLabel, StealStateLabel = nil, nil, nil, nil
+end
+
+local function FindNearestStealPrompt()
+	local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
+	local plots = workspace:FindFirstChild("Plots")
+	if not root or not plots then return nil end
+	local nearest, nearestDist = nil, StealRadius
+	for _, plot in ipairs(plots:GetChildren()) do
+		local podiums = plot:FindFirstChild("AnimalPodiums")
+		if podiums then
+			for _, podium in ipairs(podiums:GetChildren()) do
+				local base = podium:FindFirstChild("Base")
+				local spawn = base and base:FindFirstChild("Spawn")
+				local attach = spawn and spawn:FindFirstChild("PromptAttachment")
+				if attach then
+					local dist = (spawn.Position - root.Position).Magnitude
+					if dist <= nearestDist then
+						for _, prompt in ipairs(attach:GetChildren()) do
+							if prompt:IsA("ProximityPrompt") and prompt.Enabled then
+								local action = string.lower(tostring(prompt.ActionText or ""))
+								if action == "steal" or string.find(action, "steal") then
+									nearest = prompt
+									nearestDist = dist
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return nearest
+end
+
+local function ExecuteAutoSteal(prompt)
+	if IsStealing or not prompt or not prompt.Parent then return end
+	if not StealData[prompt] then
+		StealData[prompt] = {Hold = {}, Trigger = {}, Ready = true}
+		pcall(function()
+			if getconnections then
+				for _, conn in ipairs(getconnections(prompt.PromptButtonHoldBegan)) do
+					if conn.Function then table.insert(StealData[prompt].Hold, conn.Function) end
+				end
+				for _, conn in ipairs(getconnections(prompt.Triggered)) do
+					if conn.Function then table.insert(StealData[prompt].Trigger, conn.Function) end
+				end
+			end
+		end)
+	end
+	local data = StealData[prompt]
+	if not data.Ready then return end
+	data.Ready = false
+	IsStealing = true
+	local startTime = tick()
+	task.spawn(function()
+		for _, cb in ipairs(data.Hold) do task.spawn(cb) end
+		while IsStealing and tick() - startTime < StealDuration do
+			local progress = math.clamp((tick() - startTime) / StealDuration, 0, 1)
+			if StealBarFill then StealBarFill.Size = UDim2.new(progress, 0, 1, 0) end
+			if StealPercentLabel then StealPercentLabel.Text = math.floor(progress * 100) .. "%" end
+			if StealStateLabel then StealStateLabel.Text = "STEALING" end
+			task.wait()
+		end
+		for _, cb in ipairs(data.Trigger) do task.spawn(cb) end
+		task.wait(0.12)
+		data.Ready = true
+		IsStealing = false
+		if StealBarFill then StealBarFill.Size = UDim2.new(0, 0, 1, 0) end
+		if StealPercentLabel then StealPercentLabel.Text = "0%" end
+		if StealStateLabel then StealStateLabel.Text = "SEARCHING" end
+	end)
+end
+
+local function StartAutoSteal()
+	if AutoStealConnection then return end
+	CreateStealBar()
+	AutoStealBtn.Text = "  AUTO STEAL  •  ON"
+	local lastScan = 0
+	AutoStealConnection = RunService.Heartbeat:Connect(function()
+		if not AutoStealEnabled or IsStealing then return end
+		local now = os.clock()
+		if now - lastScan < 0.14 then return end
+		lastScan = now
+		local prompt = FindNearestStealPrompt()
+		if prompt then ExecuteAutoSteal(prompt) end
+	end)
+end
+
+local function StopAutoSteal()
+	AutoStealEnabled = false
+	IsStealing = false
+	if AutoStealConnection then
+		AutoStealConnection:Disconnect()
+		AutoStealConnection = nil
+	end
+	RemoveStealBar()
+	AutoStealBtn.Text = "  AUTO STEAL  •  OFF"
+end
+
+AutoStealBtn.MouseButton1Click:Connect(function()
+	AutoStealEnabled = not AutoStealEnabled
+	if AutoStealEnabled then
+		StartAutoSteal()
+	else
+		StopAutoSteal()
+	end
+	SaveConfig()
+end)
+
+local InfConn
+InfJumpBtn.MouseButton1Click:Connect(function()
+	InfiniteJumpEnabled = not InfiniteJumpEnabled
+	if InfiniteJumpEnabled then
+		if InfConn then InfConn:Disconnect() end
+		InfConn = UserInputService.JumpRequest:Connect(function()
+			if not InfiniteJumpEnabled then return end
+			local h = Player.Character and Player.Character:FindFirstChildOfClass("Humanoid")
+			if h and h.Health > 0 then
+				h:ChangeState(Enum.HumanoidStateType.Jumping)
+			end
+		end)
+	else
+		if InfConn then InfConn:Disconnect() InfConn = nil end
+	end
+	InfJumpBtn.Text = "  INFINITE JUMP  •  " .. (InfiniteJumpEnabled and "ON" or "OFF")
+	SaveConfig()
+end)
+
+-- Heartbeat leve
+local lastUpdate = 0
+RunService.Heartbeat:Connect(function()
+	local now = os.clock()
+	if now - lastUpdate < 0.07 then return end
+	lastUpdate = now
+	if not Character or not Humanoid or not Root then return end
+
+	if WalkEnabled and not Traveling and not StepTeleporting then
+		if Humanoid.WalkSpeed ~= WalkValue then Humanoid.WalkSpeed = WalkValue end
+	end
+	if JumpEnabled and Humanoid.JumpPower ~= JumpValue then
+		Humanoid.UseJumpPower = true
+		Humanoid.JumpPower = JumpValue
+	end
+	if NoclipEnabled then
+		for _, p in ipairs(Character:GetDescendants()) do
+			if p:IsA("BasePart") and p.CanCollide then
+				NoclipOriginals[p] = NoclipOriginals[p] or true
+				p.CanCollide = false
+			end
+		end
+	elseif next(NoclipOriginals) then
+		for p, _ in pairs(NoclipOriginals) do
+			if p and p.Parent then p.CanCollide = true end
+		end
+		table.clear(NoclipOriginals)
+	end
+	if AntiRagdollEnabled then
+		local st = Humanoid:GetState()
+		if st == Enum.HumanoidStateType.Ragdoll or st == Enum.HumanoidStateType.FallingDown then
+			pcall(function()
+				Humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+				Root.AssemblyLinearVelocity = Vector3.zero
+				Humanoid.PlatformStand = false
+			end)
+		end
+	end
+end)
+
+-- Minimize + Drag
+local minimized = false
+Minimize.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	if minimized then
+		Content.Visible = false
+		TabBar.Visible = false
+		Minimize.Text = "+"
+		Main:TweenSize(UDim2.fromOffset(210, 52), Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.18, true)
+	else
+		Content.Visible = true
+		TabBar.Visible = true
+		Minimize.Text = "—"
+		Main:TweenSize(UDim2.fromOffset(560, 460), Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.18, true)
+	end
+end)
+
+local dragging, dStart, mStart
+Header.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dStart = i.Position
+		mStart = Main.Position
+	end
+end)
+UserInputService.InputChanged:Connect(function(i)
+	if not dragging then return end
+	if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+		local d = i.Position - dStart
+		Main.Position = UDim2.new(mStart.X.Scale, mStart.X.Offset + d.X, mStart.Y.Scale, mStart.Y.Offset + d.Y)
+	end
+end)
+UserInputService.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+		dragging = false
+	end
+end)
+
+--==================== PAINEL FLUTUANTE ====================
+local FloatGui = Instance.new("ScreenGui")
+FloatGui.Name = "SnooFloat"
+FloatGui.ResetOnSpawn = false
+FloatGui.IgnoreGuiInset = true
+FloatGui.DisplayOrder = 30
+FloatGui.Parent = PlayerGui
+
+FloatingTP = Instance.new("Frame", FloatGui)
+FloatingTP.Size = UDim2.fromOffset(168, 212)
+FloatingTP.Position = UDim2.fromOffset(
+	type(LoadedConfig.FloatingXOffset) == "number" and LoadedConfig.FloatingXOffset or 18,
+	type(LoadedConfig.FloatingYOffset) == "number" and LoadedConfig.FloatingYOffset or 280
+)
+FloatingTP.BackgroundColor3 = Color3.fromRGB(14, 14, 18)
+FloatingTP.BackgroundTransparency = 0.04
+FloatingTP.BorderSizePixel = 0
+FloatingTP.Active = true
+Instance.new("UICorner", FloatingTP).CornerRadius = UDim.new(0, 11)
+local fs = Instance.new("UIStroke", FloatingTP)
+fs.Color = Color3.fromRGB(160, 70, 255)
+fs.Thickness = 1.5
+
+local FTitle = Instance.new("TextLabel", FloatingTP)
+FTitle.Size = UDim2.new(1, 0, 0, 20)
+FTitle.Position = UDim2.fromOffset(0, 5)
+FTitle.BackgroundTransparency = 1
+FTitle.Text = "TP RÁPIDO"
+FTitle.TextColor3 = Color3.fromRGB(190, 95, 255)
+FTitle.TextSize = 11
+FTitle.Font = Enum.Font.GothamBold
+
+local function FBtn(text, y)
+	local b = Instance.new("TextButton", FloatingTP)
+	b.Size = UDim2.new(1, -14, 0, 27)
+	b.Position = UDim2.fromOffset(7, y)
+	b.BackgroundColor3 = Color3.fromRGB(26, 26, 34)
+	b.BorderSizePixel = 0
+	b.Text = text
+	b.TextColor3 = Color3.fromRGB(240, 240, 250)
+	b.TextSize = 11
+	b.Font = Enum.Font.GothamBold
+	b.AutoButtonColor = false
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+	local st = Instance.new("UIStroke", b)
+	st.Color = Color3.fromRGB(45, 45, 58)
+	st.Thickness = 1
+	b.MouseEnter:Connect(function()
+		b.BackgroundColor3 = Color3.fromRGB(48, 30, 72)
+		st.Color = Color3.fromRGB(190, 95, 255)
+	end)
+	b.MouseLeave:Connect(function()
+		b.BackgroundColor3 = Color3.fromRGB(26, 26, 34)
+		st.Color = Color3.fromRGB(45, 45, 58)
+	end)
+	return b
+end
+
+local FSave   = FBtn("SALVAR TP", 28)
+local FTP     = FBtn("TP", 58)
+local FBest   = FBtn("TP BEST", 88)
+local FTravel = FBtn("TRAJETO", 118)
+local SpamV1Small = FBtn("SPAM V1 • " .. (SpamV1On and "ON" or "OFF"), 148)
+local SpamV2Small = FBtn("SPAM V2 • " .. (SpamV2On and "ON" or "OFF"), 178)
+
+if type(LoadedConfig.SavedTP) == "table" and #LoadedConfig.SavedTP == 12 then
+	FloatingSavedPosition = CFrame.new(table.unpack(LoadedConfig.SavedTP))
+	SavedPosition = FloatingSavedPosition
+end
+
+FSave.MouseButton1Click:Connect(function()
+	if Root and IsValidCFrame(Root.CFrame) then
+		FloatingSavedPosition = Root.CFrame
+		SavedPosition = Root.CFrame
+		SaveConfig()
+		FSave.Text = "SALVO!"
+		task.delay(1.1, function() if FSave.Parent then FSave.Text = "SALVAR TP" end end)
+	end
+end)
+
+FTP.MouseButton1Click:Connect(function()
+	local t = GetSpamTarget()
+	if IsValidCFrame(t) and Root then
+		Root.CFrame = t
+		Root.AssemblyLinearVelocity = Vector3.zero
+	end
+end)
+
+SpamV1Small.MouseButton1Click:Connect(function() SetSpamV1(not SpamV1On) end)
+SpamV2Small.MouseButton1Click:Connect(function() SetSpamV2(not SpamV2On) end)
+FTravel.MouseButton1Click:Connect(function()
+	if Traveling then CancelTravel = true else task.spawn(StartTravel) end
+end)
+
+-- Drag floating
+local fDrag, fStart, fPos
+FloatingTP.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+		fDrag = true
+		fStart = i.Position
+		fPos = FloatingTP.Position
+	end
+end)
+UserInputService.InputChanged:Connect(function(i)
+	if not fDrag then return end
+	if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+		local d = i.Position - fStart
+		FloatingTP.Position = UDim2.fromOffset(fPos.X.Offset + d.X, fPos.Y.Offset + d.Y)
+	end
+end)
+UserInputService.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+		fDrag = false
+		SaveConfig()
+	end
+end)
+
+--==================== ESP ====================
+local function GetBrainrotName(obj)
+	local cands = {obj.Name}
+	for _, a in ipairs({"BrainrotName", "DisplayName", "AnimalName", "ModelName", "Brainrot"}) do
+		local v = obj:GetAttribute(a)
+		if typeof(v) == "string" and v ~= "" then table.insert(cands, v) end
+	end
+	for _, n in ipairs(cands) do
+		local p = GetPriorityOf(n)
+		if p then return n, p end
+	end
+	return nil, nil
+end
+
+local function GetPart(obj)
+	if obj:IsA("BasePart") then return obj end
+	if obj:IsA("Model") then
+		return obj.PrimaryPart
+			or obj:FindFirstChild("HumanoidRootPart", true)
+			or obj:FindFirstChildWhichIsA("BasePart", true)
+	end
+	return obj:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function IsSlot(obj)
+	local n = tonumber(obj.Name:match("^%s*(%d+)%s*$"))
+	return n and n >= 1 and n <= 8
+end
+
+local ActiveTags = {}
+local function ClearTags()
+	for _, b in pairs(ActiveTags) do if b then b:Destroy() end end
+	table.clear(ActiveTags)
+end
+
+local function UpdateTags()
+	if not UltraESPEnabled then ClearTags() return end
+	local plots = workspace:FindFirstChild("Plots")
+	if not plots then ClearTags() return end
+	local found = {}
+	for _, obj in ipairs(plots:GetDescendants()) do
+		if IsSlot(obj) then
+			local list = {obj}
+			for _, ch in ipairs(obj:GetChildren()) do
+				if ch:IsA("Model") or ch:IsA("BasePart") then table.insert(list, ch) end
+			end
+			for _, c in ipairs(list) do
+				local name = GetBrainrotName(c)
+				local part = name and GetPart(c)
+				if name and part then found[c] = {Name = name, Part = part} end
+			end
+		end
+	end
+	for obj, bill in pairs(ActiveTags) do
+		if not found[obj] then
+			bill:Destroy()
+			ActiveTags[obj] = nil
+		end
+	end
+	for obj, data in pairs(found) do
+		if not ActiveTags[obj] then
+			local bill = Instance.new("BillboardGui")
+			bill.Size = UDim2.fromOffset(155, 30)
+			bill.StudsOffset = Vector3.new(0, 3.3, 0)
+			bill.AlwaysOnTop = true
+			bill.MaxDistance = 320
+			bill.Adornee = data.Part
+			bill.Parent = PlayerGui
+			local box = Instance.new("Frame", bill)
+			box.Size = UDim2.fromScale(1, 1)
+			box.BackgroundColor3 = Color3.fromRGB(28, 12, 45)
+			box.BackgroundTransparency = 0.25
+			box.BorderSizePixel = 0
+			Instance.new("UICorner", box).CornerRadius = UDim.new(0, 8)
+			local st = Instance.new("UIStroke", box)
+			st.Color = Color3.fromRGB(165, 75, 255)
+			st.Thickness = 1.5
+			local lbl = Instance.new("TextLabel", box)
+			lbl.Size = UDim2.fromScale(1, 1)
+			lbl.BackgroundTransparency = 1
+			lbl.Text = data.Name
+			lbl.TextColor3 = Color3.fromRGB(235, 210, 255)
+			lbl.TextSize = 12
+			lbl.Font = Enum.Font.GothamBlack
+			ActiveTags[obj] = bill
+		end
+	end
+end
+
+local BestCache, BestCacheTime = nil, 0
+local function FindBest(force)
+	local now = os.clock()
+	if not force and BestCache and now - BestCacheTime < 1.0 then
+		if BestCache.Part and BestCache.Part.Parent then return BestCache end
+	end
+	local plots = workspace:FindFirstChild("Plots")
+	if not plots then BestCache = nil return nil end
+	local best, bestP = nil, math.huge
+	for _, obj in ipairs(plots:GetDescendants()) do
+		if IsSlot(obj) then
+			local name, prio = GetBrainrotName(obj)
+			local part = name and GetPart(obj)
+			if name and prio and part and prio < bestP then
+				bestP = prio
+				best = {Name = name, Priority = prio, Part = part, Object = obj}
+			end
+			for _, ch in ipairs(obj:GetChildren()) do
+				if ch:IsA("Model") or ch:IsA("BasePart") then
+					local n2, p2 = GetBrainrotName(ch)
+					local pt = n2 and GetPart(ch)
+					if n2 and p2 and pt and p2 < bestP then
+						bestP = p2
+						best = {Name = n2, Priority = p2, Part = pt, Object = ch}
+					end
+				end
+			end
+		end
+	end
+	BestCache = best
+	BestCacheTime = now
+	return best
+end
+
+-- Beam
+BestBeam = Instance.new("Beam")
+BestBeam.Name = "SnooBeam"
+BestBeam.FaceCamera = true
+BestBeam.Enabled = false
+BestBeam.Width0 = 0.55
+BestBeam.Width1 = 0.32
+BestBeam.Segments = 30
+BestBeam.LightEmission = 1
+BestBeam.Color = ColorSequence.new(Color3.fromRGB(255, 45, 100))
+BestBeam.Transparency = NumberSequence.new(0.04)
+BestBeam.Parent = workspace
+
+local PAtt, TAtt, CurPart
+local function DestroyBeam()
+	if PAtt then PAtt:Destroy() PAtt = nil end
+	if TAtt then TAtt:Destroy() TAtt = nil end
+	CurPart = nil
+	BestBeam.Enabled = false
+end
+
+local function AttachBeam(part)
+	local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
+	if not root or not part then DestroyBeam() return end
+	if not PAtt or PAtt.Parent ~= root then
+		if PAtt then PAtt:Destroy() end
+		PAtt = Instance.new("Attachment", root)
+		PAtt.Position = Vector3.new(0, 0.2, 0)
+	end
+	if not TAtt or TAtt.Parent ~= part then
+		if TAtt then TAtt:Destroy() end
+		TAtt = Instance.new("Attachment", part)
+	end
+	BestBeam.Attachment0 = PAtt
+	BestBeam.Attachment1 = TAtt
+	local hd = part.Position.Y - root.Position.Y
+	BestBeam.CurveSize0 = math.clamp(hd * 0.07, -12, 16)
+	BestBeam.CurveSize1 = math.clamp(hd * 0.11, -14, 20)
+	BestBeam.Enabled = true
+	CurPart = part
+end
+
+local BestBill = Instance.new("BillboardGui")
+BestBill.Size = UDim2.fromOffset(180, 34)
+BestBill.StudsOffset = Vector3.new(0, 4.0, 0)
+BestBill.AlwaysOnTop = true
+BestBill.Enabled = false
+BestBill.Parent = PlayerGui
+local BestBox = Instance.new("Frame", BestBill)
+BestBox.Size = UDim2.fromScale(1, 1)
+BestBox.BackgroundColor3 = Color3.fromRGB(75, 25, 130)
+BestBox.BackgroundTransparency = 0.12
+BestBox.BorderSizePixel = 0
+Instance.new("UICorner", BestBox).CornerRadius = UDim.new(0, 9)
+local BestSt = Instance.new("UIStroke", BestBox)
+BestSt.Color = Color3.fromRGB(220, 110, 255)
+BestSt.Thickness = 2
+local BestLbl = Instance.new("TextLabel", BestBox)
+BestLbl.Size = UDim2.fromScale(1, 1)
+BestLbl.BackgroundTransparency = 1
+BestLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+BestLbl.TextSize = 13
+BestLbl.Font = Enum.Font.GothamBlack
+
+local CurrentBest, BestLineOn = nil, false
+local lastVis = 0
+
+local function ESPUpdate()
+	if not UltraESPEnabled and not BestLineOn then
+		BestBeam.Enabled = false
+		BestBill.Enabled = false
+		return
+	end
+	local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+	local target = BestLineOn and CurrentBest or FindBest(false)
+	if not target or not target.Part or not target.Part.Parent then
+		target = FindBest(true)
+		CurrentBest = target
+	end
+	if not target or not target.Part then
+		BestBeam.Enabled = false
+		BestBill.Enabled = false
+		return
+	end
+	if CurPart ~= target.Part then AttachBeam(target.Part) else BestBeam.Enabled = true end
+	BestBill.Adornee = target.Part
+	BestLbl.Text = "★ " .. (target.Name or "?")
+	BestBill.Enabled = true
+end
+
+ESPBtn.MouseButton1Click:Connect(function()
+	UltraESPEnabled = not UltraESPEnabled
+	ESPBtn.Text = "  ESP ULTRA  •  " .. (UltraESPEnabled and "ON" or "OFF")
+	if UltraESPEnabled then
+		UpdateTags()
+	else
+		ClearTags()
+		if not BestLineOn then
+			DestroyBeam()
+			BestBill.Enabled = false
+		end
+	end
+	SaveConfig()
+end)
+
+FBest.MouseButton1Click:Connect(function()
+	local t = FindBest(true)
+	if t and Root then
+		CurrentBest = t
+		BestLineOn = true
+		Root.CFrame = CFrame.new(t.Part.Position + Vector3.new(0, 4, 0))
+		Root.AssemblyLinearVelocity = Vector3.zero
+		FBest.Text = string.sub(t.Name or "BEST", 1, 14)
+		task.delay(1.5, function() if FBest.Parent then FBest.Text = "TP BEST" end end)
+	else
+		FBest.Text = "NÃO ACHEI"
+		task.delay(1.2, function() if FBest.Parent then FBest.Text = "TP BEST" end end)
+	end
+end)
+
+RunService.Heartbeat:Connect(function()
+	if not UltraESPEnabled and not BestLineOn then return end
+	local now = os.clock()
+	if now - lastVis < 0.035 then return end
+	lastVis = now
+	ESPUpdate()
+end)
+
+task.spawn(function()
+	while Gui.Parent do
+		task.wait(0.85)
+		if UltraESPEnabled then UpdateTags() end
+	end
+end)
+
+-- Restaura estados salvos
+if PotatoMode then ApplyPotato() end
+if AutoStealEnabled then StartAutoSteal() end
+if SpamV1On then SetSpamV1(true) end
+if SpamV2On then SetSpamV2(true) end
+if InfiniteJumpEnabled then
+	InfConn = UserInputService.JumpRequest:Connect(function()
+		if not InfiniteJumpEnabled then return end
+		local h = Player.Character and Player.Character:FindFirstChildOfClass("Humanoid")
+		if h and h.Health > 0 then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+	end)
+end
+
+SaveConfig()
+task.spawn(function()
+	while Gui.Parent do
+		task.wait(3)
+		SaveConfig()
+	end
+end)
+
+print("[Snoo Hub V1.4] Carregado com sucesso")
